@@ -201,6 +201,8 @@ def parse_args():
         help="Dataset source. For non-agent model types, this is passed to datasets.load_dataset "
         "as path,name (for example wikitext,wikitext-2-v1) and must follow Hugging Face datasets semantics. "
         "Image-to-image model types also accept a local .json/.jsonl manifest. "
+        "visual-text-chat accepts a local .json/.jsonl file of conversations "
+        "(one record per conversation, each turn with text and images). "
         "For text-agent and visual-text-agent, this should be a local .json/.jsonl file with "
         "messages/tools records. If not provided, built-in defaults are used.",
     )
@@ -642,6 +644,44 @@ def check_args(args):
         raise ValueError(f"For --model-type {args.model_type}, only --metrics={Metrics.SIMILARITY.value} is supported.")
 
 
+def _resolve_chat_image(value, base_dir):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text == "" or text.lower() == "none":
+        return None
+    if text.startswith(("http://", "https://")):
+        return text
+    path = Path(text)
+    if not path.is_absolute():
+        path = base_dir / path
+    return str(path)
+
+
+def _visual_text_chat_json(dataset_path):
+    """One JSON/JSONL record is one conversation, in the shape of visualtext_image_chat_prompts.json."""
+    from transformers.image_utils import load_image
+
+    records = read_json_dataset(str(dataset_path))
+    base_dir = Path(dataset_path).resolve().parent
+    conversations = []
+    for record in records:
+        turns = record if isinstance(record, list) else [record]
+        chat = []
+        for turn in turns:
+            raw_images = turn.get("images") or []
+            if isinstance(raw_images, str):
+                raw_images = [raw_images]
+            loaded = []
+            for image in raw_images:
+                resolved = _resolve_chat_image(image, base_dir)
+                if resolved is not None:
+                    loaded.append(load_image(resolved))
+            chat.append({"prompt": turn["text"], "images": loaded or None, "videos": None})
+        conversations.append(chat)
+    return conversations
+
+
 def load_prompts(args):
     if args.dataset is None:
         return None
@@ -700,7 +740,10 @@ def load_prompts(args):
         candidate_path.is_absolute() or path.startswith(("./", "../", "~/")) or candidate_path.exists()
     )
     is_image_to_image = getattr(args, "model_type", None) in ("image-to-image", "multi-image-to-image")
+    is_visual_text_chat = getattr(args, "model_type", None) == "visual-text-chat"
     if is_json_dataset_file and looks_like_local_path:
+        if is_visual_text_chat:
+            return _visual_text_chat_json(candidate_path)
         if not is_image_to_image:
             raise ValueError(
                 "--dataset points to a local .json/.jsonl file, which is supported only for "
@@ -719,6 +762,11 @@ def load_prompts(args):
 
     res = data[args.dataset_field]
     prompts = {"prompts": list(res)}
+    if getattr(args, "model_type", None) == "visual-text-chat":
+        column_names = getattr(data, "column_names", [])
+        image_column = next((column for column in ("images", "image") if column in column_names), None)
+        if image_column is not None:
+            prompts["images"] = list(data[image_column])
     logger.info("Prompts source path %s name %s split %s: count=%d", path, name, dataset_split, len(res))
     return prompts
 
@@ -1607,6 +1655,7 @@ def create_evaluator(base_model, args):
             return EvaluatorCLS(
                 base_model=base_model,
                 gt_data=args.gt_data,
+                test_data=get_prompts(),
                 tokenizer=tokenizer,
                 num_samples=args.num_samples,
                 similarity_model_id=args.data_encoder,

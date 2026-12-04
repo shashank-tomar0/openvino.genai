@@ -8,6 +8,7 @@ import pandas as pd
 from tqdm import tqdm
 from PIL import Image
 from pathlib import Path
+from itertools import zip_longest
 from typing import Any, Union, List, TypedDict, Optional
 
 from .registry import register_evaluator
@@ -27,6 +28,29 @@ class VisualTextChatInput(TypedDict):
     prompt: str
     images: Optional[List[np.ndarray | Image.Image]]
     videos: Optional[List[np.ndarray | Image.Image]]
+
+
+def _as_image_list(value):
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return value or None
+    return [value]
+
+
+def _conversation_from_turns(turns, row_images):
+    chat = []
+    for turn in turns:
+        if isinstance(turn, str):
+            chat.append({"prompt": turn, "images": None, "videos": None})
+            continue
+        text = turn["text"] if "text" in turn else turn["prompt"]
+        chat.append({"prompt": text, "images": _as_image_list(turn.get("images")), "videos": None})
+    if chat and all(turn["images"] is None for turn in chat):
+        images = _as_image_list(row_images)
+        if images is not None:
+            chat[0]["images"] = images
+    return chat
 
 
 full_chat_types = [
@@ -192,7 +216,7 @@ class ChatVisualTextEvaluator(TextEvaluator):
         tokenizer: Any = None,
         processor: Any = None,
         gt_data: str = None,
-        test_data: Union[str, list] = None,
+        test_data: Union[str, list, dict] = None,
         similarity_model_id: str = "sentence-transformers/all-mpnet-base-v2",
         max_new_tokens=128,
         num_samples=None,
@@ -334,6 +358,18 @@ class ChatVisualTextEvaluator(TextEvaluator):
                 input_data = self.prepare_default_data(self.test_data)
             elif isinstance(self.test_data, list):
                 input_data = self.test_data
+            elif isinstance(self.test_data, dict):
+                # CSV rows are strings. A Hub field may already be a list of turns.
+                prompts = list(self.test_data["prompts"])
+                images = self.test_data.get("images")
+                if images is None:
+                    images = []
+                input_data = []
+                for prompt, image in zip_longest(prompts, images):
+                    if isinstance(prompt, list):
+                        input_data.append(_conversation_from_turns(prompt, image))
+                    else:
+                        input_data.append([{"prompt": prompt, "images": _as_image_list(image), "videos": None}])
         else:
             input_data = self.prepare_default_data()
 
