@@ -6,7 +6,7 @@ import numpy as np
 import copy
 from pathlib import Path
 import llm_bench_utils.output_json as output_json
-from llm_bench_utils.gen_output_data import get_end_to_end_token_throughput
+from llm_bench_utils.gen_output_data import get_end_to_end_token_throughput, is_unset_latency
 from llm_bench_utils.memory_monitor import MemThreadHandler, MemoryUnit
 
 
@@ -122,8 +122,17 @@ def output_avg_min_median(iter_data_list, include_tts_metrics=False):
             for key in key_word:
                 values = []
                 for prompt in same_prompt_datas:
-                    if key in prompt and prompt[key] != "":
-                        values.append(prompt[key])
+                    if key not in prompt or prompt[key] == "":
+                        continue
+                    # Latencies use -1 when that step did not run. Do not average the sentinel.
+                    if key in {
+                        "first_token_latency",
+                        "other_tokens_avg_latency",
+                        "first_token_infer_latency",
+                        "other_tokens_infer_avg_latency",
+                    } and is_unset_latency(prompt[key]):
+                        continue
+                    values.append(prompt[key])
                 if len(values) > 0:
                     result[input_key][0][key] = np.mean(values)
                     result[input_key][1][key] = np.min(values)

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import logging as log
 import sys
-from llm_bench_utils.gen_output_data import get_end_to_end_token_throughput
+from llm_bench_utils.gen_output_data import get_end_to_end_token_throughput, is_unset_latency
 
 MAX_INPUT_TXT_IN_LOG = 1024
 
@@ -337,7 +337,8 @@ def print_ldm_unet_vqvae_infer_latency(iter_num, iter_data, tms=None, warm_up=Fa
         iter_str = 'warm-up'
     len_tms = len(tms)
     iter_data['first_token_latency'] = tms[0] * 1000 if len_tms > 0 else -1
-    iter_data['other_tokens_avg_latency'] = sum(tms[1:(len_tms - 1)]) / (len_tms - 2) * 1000 if len_tms > 2 else 0
+    # -1 matches the other pipelines: there is no other unet step to average.
+    iter_data['other_tokens_avg_latency'] = sum(tms[1:(len_tms - 1)]) / (len_tms - 2) * 1000 if len_tms > 2 else -1
     iter_data['first_token_infer_latency'] = iter_data['first_token_latency']
     iter_data['other_tokens_infer_avg_latency'] = iter_data['other_tokens_avg_latency']
 
@@ -368,6 +369,8 @@ def output_avg_statis_tokens(
     for iter_idx in inputs_idx_list:
         avg_1st_token_latency = 0
         avg_2nd_tokens_latency = 0
+        n_1st_token_latency = 0
+        n_2nd_token_latency = 0
         avg_2nd_token_tput = 0
         avg_input_size = 0
         input_sizes = []
@@ -383,12 +386,13 @@ def output_avg_statis_tokens(
             if (chat_mode and iter_data["chat_idx"] == iter_idx) or (
                 not chat_mode and iter_data["prompt_idx"] == iter_idx
             ):
-                avg_1st_token_latency += (
-                    iter_data["first_token_latency"] if iter_data["first_token_latency"] != "" else 0
-                )
-                avg_2nd_tokens_latency += (
-                    iter_data["other_tokens_avg_latency"] if iter_data["other_tokens_avg_latency"] != "" else 0
-                )
+                # -1 means that step was not measured. Leave it out of the mean.
+                if not is_unset_latency(iter_data["first_token_latency"]):
+                    avg_1st_token_latency += iter_data["first_token_latency"]
+                    n_1st_token_latency += 1
+                if not is_unset_latency(iter_data["other_tokens_avg_latency"]):
+                    avg_2nd_tokens_latency += iter_data["other_tokens_avg_latency"]
+                    n_2nd_token_latency += 1
                 # chat includes several different inputs, but they are same on all interation
                 # let's collect it once
                 if chat_mode:
@@ -399,8 +403,8 @@ def output_avg_statis_tokens(
                 index_num = index_num + 1
                 input_iter_data_list.append(iter_data)
         if index_num > 0:
-            avg_1st_token_latency = avg_1st_token_latency / index_num
-            avg_2nd_tokens_latency = avg_2nd_tokens_latency / index_num
+            avg_1st_token_latency = avg_1st_token_latency / n_1st_token_latency if n_1st_token_latency else -1
+            avg_2nd_tokens_latency = avg_2nd_tokens_latency / n_2nd_token_latency if n_2nd_token_latency else -1
             if avg_2nd_tokens_latency > 0:
                 avg_2nd_token_tput = (1 / avg_2nd_tokens_latency) * batch_size * 1000
             # in chat mode we need just last input size, because it increase with every iteration

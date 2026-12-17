@@ -48,6 +48,20 @@ def gen_iterate_data(
     return iter_data
 
 
+def is_unset_latency(value):
+    """True when a latency was not measured.
+
+    A missing first-token or other-token latency is stored as -1, and an absent
+    field is stored as "". Neither one is a duration, so averages must skip it.
+    """
+    if value == "" or value is None:
+        return True
+    try:
+        return float(value) < 0
+    except (TypeError, ValueError):
+        return False
+
+
 def get_end_to_end_token_throughput(iter_data_list):
     measured = [data for data in iter_data_list if data["iteration"] != 0 and "end_to_end_token_throughput" in data]
     total_time = sum(data["generation_time"] for data in measured)

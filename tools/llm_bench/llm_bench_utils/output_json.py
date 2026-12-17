@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from llm_bench_utils.gen_output_data import get_end_to_end_token_throughput
+from llm_bench_utils.gen_output_data import get_end_to_end_token_throughput, is_unset_latency
 from llm_bench_utils.memory_monitor import MemoryUnit, MemThreadHandler
 
 
@@ -131,7 +131,8 @@ def write_result(report_file, model, framework, device, model_args, iter_data_li
             if entry["iteration"] == 0:
                 continue
             value = entry.get(key, "")
-            if value != "" and value is not None:
+            # Skip "" and the -1 sentinel so a missing step does not pull the mean down.
+            if not is_unset_latency(value):
                 values.append(value)
         if len(values) > 0:
             results_averaged[key] = round(sum(values) / len(values), 5)
