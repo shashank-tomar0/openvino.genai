@@ -88,7 +88,7 @@ def evaluate_divergency(tokenizer, data_gold, data_prediction):
     fdt_list = []  # each value = the position of first divergent (different) token.
     sdt_list = []  # each value = number of tokens to correct in the prediction.
     sdtn_list = []  # each value = share of tokens to correct in the prediction
-    fdt_max = []  # each value = total number of tokens in the reference
+    fdt_norms = []  # each value = share of matched tokens until the first divergent one
     for a_answer, b_answer in zip(answers_gold, answers_prediction):
         # in chat mode - gold, prediction are list of answers
         # let's check only last answer
@@ -103,8 +103,10 @@ def evaluate_divergency(tokenizer, data_gold, data_prediction):
             b_answer = b_answer[-1]
         elif not isinstance(b_answer, str):
             raise ValueError("GT and prediction data are inconsistent. Prediction data is a list, but GT is a string.")
-        a_indexes = tokenizer.encode(a_answer, return_tensors="pt").squeeze().tolist()
-        b_indexes = tokenizer.encode(b_answer, return_tensors="pt").squeeze().tolist()
+        # Without add_special_tokens=False, tokenizers that prepend BOS make every answer start
+        # with the same matching token: an empty prediction then scores SDT = 0 and FDT is off by one.
+        a_indexes = tokenizer.encode(a_answer, add_special_tokens=False, return_tensors="pt").squeeze().tolist()
+        b_indexes = tokenizer.encode(b_answer, add_special_tokens=False, return_tensors="pt").squeeze().tolist()
         # squeeze() turns a single token into a plain int; make it a list before the
         # empty checks below, which call len() and would treat token id 0 as empty.
         if isinstance(a_indexes, int):
@@ -115,32 +117,35 @@ def evaluate_divergency(tokenizer, data_gold, data_prediction):
             sdt_list.append(0)
             fdt_list.append(0)
             sdtn_list.append(0)
-            fdt_max.append(0)
+            # Nothing diverged. A zero reference length cannot be the denominator.
+            fdt_norms.append(1.0)
         elif a_indexes and not b_indexes:
             sdt_list.append(len(a_indexes))
             fdt_list.append(0)
             sdtn_list.append(1)
-            fdt_max.append(len(a_indexes))
+            fdt_norms.append(0.0)
         elif not a_indexes and b_indexes:
             sdt_list.append(len(b_indexes))
             fdt_list.append(0)
             sdtn_list.append(1)
-            fdt_max.append(0)
+            fdt_norms.append(0.0)
         else:
-            fdt_max.append(len(a_indexes))
-
-            matcher = SequenceMatcher(None, a_indexes, b_indexes)
+            # autojunk is off: for answers of 200+ tokens it skips frequent tokens such as
+            # punctuation when matching, which inflates SDT and can shorten FDT.
+            matcher = SequenceMatcher(None, a_indexes, b_indexes, autojunk=False)
             blocks = matcher.get_matching_blocks()
             a, b, size = blocks[0]
             fdt = 0
             if a == 0 and b == 0:
                 fdt = blocks[0].size
             fdt_list.append(fdt)
+            fdt_norms.append(fdt / len(a_indexes))
 
             num_matched = sum(block.size for block in blocks)
-            sdt = len(b_indexes) - num_matched
+            length = max(len(a_indexes), len(b_indexes))
+            sdt = length - num_matched
             sdt_list.append(sdt)
-            sdt_norm = sdt / len(b_indexes)
+            sdt_norm = sdt / length
             sdtn_list.append(sdt_norm)
 
             if DEBUG:
@@ -153,11 +158,10 @@ def evaluate_divergency(tokenizer, data_gold, data_prediction):
                     matched = b_indexes[b : b + size + 1]
                     print(matched)
                     print(tokenizer.decode(matched))
-    fdt_max = np.average(fdt_max)
     metric_per_question = {
         "FDT": fdt_list,
         "SDT": sdt_list,
-        "FDT norm": np.array(fdt_list) / fdt_max,
+        "FDT norm": np.array(fdt_norms),
         "SDT norm": sdtn_list,
     }
 
@@ -165,7 +169,7 @@ def evaluate_divergency(tokenizer, data_gold, data_prediction):
     metric_dict = {
         "FDT": fdt_avg,
         "SDT": np.average(sdt_list),
-        "FDT norm": fdt_avg / fdt_max,
+        "FDT norm": np.average(fdt_norms),
         "SDT norm": np.average(sdtn_list),
     }
 
